@@ -1,6 +1,6 @@
 # PLAN: `jhmod-hand-steuerung` – „Jarvis“-Handsteuerung als JHMOD-Modul
 
-Stand: 07.12.2026 · Status: **Entwurf**, E1 entschieden (`strom`) · Kein Produktionscode.
+Stand: 07.12.2026 · Status: **Entwurf**, E1 entschieden und P0 erledigt (`strom` im SDK) · Kein Produktionscode.
 
 Grundlage: öffentliches SDK [Netdoc64/jhmod-sdk](https://github.com/Netdoc64/jhmod-sdk) @ `baf9d37`
 (`docs/ABI3.md`, `docs/ANSICHT.md`, `jhmod-modul/vertrag.json`, `VERSIONIERUNG.md`, `vorlage/`,
@@ -13,7 +13,7 @@ nicht; dieser Plan legt seine Struktur fest.
 
 | # | Befund | Quelle | Folge für das Modul |
 |---|---|---|---|
-| B1 | Es gibt **keine Ereignisart für Sensordaten**. Der Vertrag kennt nur `start`, `takt`, `zeitplan`, `halt`, `knopf`, `eingabe`, `formular`. | `vertrag.json` → `ereignisse` | Landmarks brauchen eine Ereignisart. Entschieden: **allgemeine Art `strom`** (`quelle`, `v`, `daten`) im SDK, Quelle `hand` gehört dem Host und diesem Modul. |
+| B1 | Es gibt **keine Ereignisart für Sensordaten**. Der Vertrag kennt nur `start`, `takt`, `zeitplan`, `halt`, `knopf`, `eingabe`, `formular`. | `vertrag.json` → `ereignisse` | Landmarks brauchen eine Ereignisart. Entschieden und im SDK: **allgemeine Art `strom`** (`quelle`, `v`, `daten`, Vertrag `stromEreignisse`), gelesen mit `strom::Strom::aus(&e)`. Quelle `hand` gehört dem Host und diesem Modul. |
 | B2 | Unbekannte Arten kommen als `Ereignis::Anderes(Value)` samt vollem JSON an. | `lib.rs` `Ereignis::aus_json` | Übergangsweise lesbar, aber gegen den Vertrag („ignorieren“); ein vertragstreuer Host sendet sie nicht. Nur für den Prototyp. |
 | B3 | `takt` kommt alle **3 s** und nur bei sichtbarer Ansicht. | `grenzen.taktSekunden` | Pull per Werkzeug auf `takt` ist für einen Cursor (30–60 Hz) unbrauchbar → Push vom Host ist Pflicht. |
 | B4 | Das Modul hat **keine Uhr**. | Importe: nur `rufen`, `antwort`, `speicher_*`, `http` | Jeder Zeitbezug (Filter-`dt`, Debounce, Halten-Dauer) kommt aus `t_ms` im Ereignis. Vorteil: voll deterministisch testbar. |
@@ -21,7 +21,7 @@ nicht; dieser Plan legt seine Struktur fest.
 | B6 | Grenzen je Ereignis: 40 Rufe, 64 KiB Ereignis, 128 KiB Ansicht, Treibstoff 4·10⁸. | `grenzen` | Ein Frame (≈ 0,7 KiB je Hand) und 1–3 Rufe je Frame liegen weit darunter. |
 | B7 | Nach einer **Falle** nimmt die Sitzung nichts mehr an. | `ABI3.md` „Grenzen“ | Hält das Modul gerade die Maustaste gedrückt, bleibt sie gedrückt → **Host-Watchdog muss loslassen**, nicht das Modul. |
 | B8 | `speicher` (ABI 4) bleibt über Neustarts. | `speicher.rs` | Kalibrierung und Parameter dort ablegen. |
-| B9 | `wasm-pruefen.mjs` stellt nur `jhmod.rufen`/`antwort` bereit. | `werkzeuge/wasm-pruefen.mjs` | Benutzt das Modul `speicher`, schlägt die Instanziierung mit LinkError fehl → **SDK-Fix nötig** (Stubs für `speicher_*`, `http`). |
+| B9 | `wasm-pruefen.mjs` stellte nur `jhmod.rufen`/`antwort` bereit. | `werkzeuge/wasm-pruefen.mjs` | **Erledigt**: Ersatz für `speicher_*` und `http`, dazu ein Probe-Ereignis `strom` einer unbekannten Quelle. |
 | B10 | `jhmod-modul` ist **nicht auf crates.io** („crate does not exist“). | crates.io-API, `CHANGELOG.md` | `jhmod-modul = "4"` aus der Vorlage löst nicht auf → vorerst Git-Abhängigkeit auf einen Tag. |
 | B11 | Schalter der Ansicht **nie für Rechte**; Rechte stellt nur der Host. | `ANSICHT.md` | „Steuerung erlauben“ ist eine Host-Freigabe (Mensch), kein Modul-Schalter. Das Modul hat nur „Pause“. |
 | B12 | Stil `gefahr` meldet erst nach Nachfrage. | `ANSICHT.md` | Pause/Not-Aus **nicht** als `gefahr` – sie muss sofort wirken. |
@@ -53,8 +53,9 @@ nur 21 Punkte je Hand. Es kennt keine Pixel und keine Tastencodes, sondern normi
 
 ### 1.1 Eingehend: Ereignis `strom`, Quelle `hand`, Fassung `v: 1`
 
-Das SDK liefert `Ereignis::Strom { quelle, v, daten }` und prüft den Inhalt nicht; welche Quellen ein Modul
-bekommt, legt der Freigabe-Eintrag fest. Das Schema von `daten` gehört der Quelle und steht hier.
+Das SDK liefert den Wert als `Ereignis::Anderes`; `jhmod_modul::strom::Strom::aus(&e)` gibt `Strom { quelle, v, daten }`
+(wie `medien::Medienereignis::aus`, damit kein `match` bricht). Das SDK prüft `daten` nicht; welche Quellen ein
+Modul bekommt, legt der Freigabe-Eintrag fest. Das Schema von `daten` gehört der Quelle und steht hier.
 
 ```json
 {
@@ -297,10 +298,11 @@ CI: die Vorlage `vorlage/.github/workflows/ci.yml` plus ein Schritt, der `jhmod-
 
 | Phase | Inhalt | Repo | Ergebnis |
 |---|---|---|---|
-| P0 | Ereignis `strom` in `vertrag.json`, `Ereignis::Strom`, `Ereignis` als `#[non_exhaustive]`, Doku, Changelog; `wasm-pruefen.mjs` mit Stubs für `speicher_*`/`http` und einem `strom`-Probeereignis; Tag | `jhmod-sdk` | Vertrag trägt Datenströme |
+| P0 | Ereignis `strom` im Vertrag (`stromEreignisse`), Modul `strom`, Doku; `wasm-pruefen.mjs` mit Ersatz für alle Importe und `strom`-Probe | SDK-Arbeitskopie (Netdoc64/BotBrowser#301), gespiegelt nach `jhmod-sdk` (#2) | **erledigt** |
 | P1 | Modul-Gerüst aus Vorlage, `rahmen`, `filter`, `merkmale`, `gesten`, `zustand` + Szenen-Tests | `jhmod-hand-steuerung` | Kern grün, ohne Host |
 | P2 | `aktor`, `einstellungen`, `kalibrierung`, `ansicht` + Tests, `szene-abspielen.mjs` | `jhmod-hand-steuerung` | baubares `.wasm`, alle Prüfungen grün |
-| P3 | Landmark-Quelle, Ereignis-Push, Eingabe-Werkzeuge mit Sicherungen, Freigabe-Eintrag | Host (Klasse Rechte → Mensch merged) | Ende-zu-Ende |
+| P3a | Zustellung von `strom` im Modul-Host: Freigabe je Quelle im Freigabe-Eintrag (nur Mensch), auch ohne Ansicht, neuester Wert gewinnt; Eintrag `nochNichtImHost.strom` im Drift-Test entfernen | Host-Patch (BotBrowser) | Host sendet `strom` |
+| P3b | Landmark-Quelle `hand`, Eingabe-Werkzeuge mit Sicherungen | Launcher/Host (Klasse Rechte → Mensch merged) | Ende-zu-Ende |
 | P4 | Aufnahmen sammeln, Parameter abstimmen, Latenz messen (Ziel < 60 ms Kamera→Cursor) | beide | abgestimmte Standards |
 
 ---
@@ -318,5 +320,5 @@ CI: die Vorlage `vorlage/.github/workflows/ci.yml` plus ein Schritt, der `jhmod-
 | E7 | Aktivierungsgeste | offene Hand 1 s · Daumen hoch · nur Knopf | offene Hand 1 s, Faust 1 s aus; Knopf immer zusätzlich |
 | E8 | Welche Systemaktionen kommen auf die Allowlist? | `zurueck`, `vor`, `fenster_wechseln`, `lautstaerke_±`, `medien_play` … | erst nur `zurueck`/`vor`; mehr nach Bedarf, Liste als Datendatei im Host |
 | E9 | Mehrere Bildschirme | nur Hauptbildschirm · wählbar · ganze virtuelle Fläche | Hauptbildschirm in P3, wählbar später |
-| E10 | Abhängigkeit `jhmod-modul` | Git-Tag · crates.io nach Veröffentlichung | Git-Abhängigkeit auf das SDK, Umstieg nach `cargo publish` |
+| E10 | Abhängigkeit `jhmod-modul` | Git · crates.io nach Veröffentlichung | `jhmod-modul = { git = "https://github.com/Netdoc64/jhmod-sdk", version = "4" }`, Umstieg nach `cargo publish` |
 | E11 | Aufnahmen im Repo | ja (nur Punkte) · nein | ja, kurz und beschriftet; Landmarks sind kein Bild, aber körperbezogen → nur eigene, freiwillige Aufnahmen |
